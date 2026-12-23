@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --locked --python ${{ matrix.python }} pytest
+
+  action:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: A clean recording passes
+        uses: ./
+        with:
+          files: fixtures/sessions/clean*.jsonl
+      - name: A rewritten prefix fails
+        id: rewritten
+        continue-on-error: true
+        uses: ./
+        with:
+          files: fixtures/sessions/timestamp_in_system.jsonl
+      - run: test "${{ steps.rewritten.outcome }}" = failure
+        shell: bash

@@ -1,0 +1,20 @@
+name: Prefix cache check
+description: Fail when an LLM agent rewrote a prompt prefix it had already sent
+inputs:
+  files:
+    description: Recordings made by `prefix-gateway serve`, separated by spaces. Globs work; spaces inside a path do not.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+    - shell: bash
+      env:
+        FILES: ${{ inputs.files }}
+      # Isolated and with a fixed Python, so the caller's own uv settings and environment are left alone.
+      # shellcheck disable=SC2086
+      run: >-
+        uv run --isolated --locked --no-dev --python 3.13 --project "$GITHUB_ACTION_PATH"
+        prefix-gateway check $FILES
