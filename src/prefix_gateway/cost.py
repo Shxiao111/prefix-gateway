@@ -40,12 +40,13 @@ class Usage(NamedTuple):
 
 
 def read_usage(usage: dict) -> Usage:
-    """Normalize the `usage` object of an OpenAI or DeepSeek Chat Completions response."""
-    details = usage.get("prompt_tokens_details") or {}
+    """Normalize the `usage` object of an OpenAI or DeepSeek response, from either API."""
+    details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
     cached = usage.get("prompt_cache_hit_tokens", details.get("cached_tokens")) or 0
     written = details.get("cache_write_tokens") or 0
-    prompt = usage.get("prompt_tokens") or 0
-    return Usage(cached, written, prompt - cached - written, usage.get("completion_tokens") or 0)
+    prompt = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+    output = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+    return Usage(cached, written, prompt - cached - written, output)
 
 
 def usage_usd(model: Model, usage: Usage) -> Decimal:

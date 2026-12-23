@@ -24,15 +24,15 @@ def test_defective_fixture_fails_and_names_the_path(capsys):
     assert "10:01" in out
 
 
-def test_bytes_only_change_fails_but_is_reported_as_uncertain(tmp_path, capsys):
+def test_same_meaning_change_fails_but_is_reported_as_uncertain(tmp_path, capsys):
     bodies = clean_session()[:2]
     bodies[1]["tools"][0] = dict(reversed(bodies[1]["tools"][0].items()))
     path = tmp_path / "s.jsonl"
     path.write_text(record([dump(b) for b in bodies]), encoding="utf-8")
     assert main(["check", str(path)]) == 1
     out = capsys.readouterr().out
-    assert "BYTES_ONLY at tools[0]" in out
-    assert "avoidable miss rate: 0.0%" in out and "if byte-only changes miss" in out
+    assert "SAME_MEANING at tools[0]" in out
+    assert "avoidable miss rate: 0.0%" in out and "if changes that keep the meaning also miss" in out
 
 
 @pytest.mark.parametrize("content", ["", "not json\n", '{"ts": 1}\n'])

@@ -9,7 +9,7 @@ from pathlib import Path
 import uvicorn
 
 from .cost import MODELS, lost_usd, read_usage
-from .ledger import BYTES_ONLY, Request, divergence, group
+from .ledger import SAME_MEANING, Request, divergence, group
 from .proxy import create_app
 
 
@@ -47,13 +47,13 @@ def check(path: Path) -> bool:
                 print(f"    before: {f.before!r}\n    after:  {f.after!r}")
                 print(f"    up to ~{f.lost_tokens} tokens re-sent cold ({price})")
             findings_count += len(findings)
-            certain += sum(f.lost_tokens for f in findings if f.verdict != BYTES_ONLY)
+            certain += sum(f.lost_tokens for f in findings if f.verdict != SAME_MEANING)
             possible += max((f.lost_tokens for f in findings), default=0)
 
     print(f"{path}: {sum(map(len, threads))} requests, {len(threads)} conversation(s), {findings_count} finding(s)")
     if total:
         print(f"  avoidable miss rate: {certain / total:.1%} of ~{total} input tokens", end="")
-        print(f" (up to {possible / total:.1%} if byte-only changes miss)" if possible > certain else "")
+        print(f" (up to {possible / total:.1%} if changes that keep the meaning also miss)" if possible > certain else "")
     if prompt:
         print(f"  provider reported {cached / prompt:.1%} of input tokens cached")
     if unexplained:

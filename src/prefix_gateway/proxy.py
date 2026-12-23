@@ -1,4 +1,4 @@
-"""Byte-exact pass-through proxy that records Chat Completions requests."""
+"""Byte-exact pass-through proxy that records Chat Completions and Responses requests."""
 
 import json
 import logging
@@ -80,7 +80,7 @@ def create_app(upstream: str, recording: Path) -> Starlette:
             return JSONResponse({"error": {"message": message, "type": "gateway_error"}}, 502)
 
         def record(relay: _Relay) -> None:
-            if request.method == "POST" and path.endswith(b"/chat/completions"):
+            if request.method == "POST" and path.endswith((b"/chat/completions", b"/responses")):
                 session = request.headers.get(SESSION_HEADER, "")
                 _record(recording, started, session, body, relay)
 
@@ -115,7 +115,8 @@ def find_usage(response: bytes) -> dict | None:
     events = [line[5:] for line in response.splitlines() if line.startswith(b"data:")] or [response]
     for event in reversed(events):
         try:
-            usage = json.loads(event).get("usage")
+            data = json.loads(event)
+            usage = data.get("usage") or (data.get("response") or {}).get("usage")
         except (ValueError, AttributeError):
             continue
         if usage:

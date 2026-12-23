@@ -8,8 +8,10 @@ import anyio
 import httpx
 import pytest
 from mock_provider import MockProvider
+from prefix_gateway.cost import read_usage
 from prefix_gateway.proxy import create_app
-from sessions import SCRIPT, clean_session, dump
+from prefix_gateway.spans import split
+from sessions import SCRIPT, as_responses, clean_session, dump
 from starlette.applications import Starlette
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
@@ -52,6 +54,23 @@ def test_bytes_are_identical_in_both_directions(running, client, tmp_path):
     recorded = lines(recording)
     assert [r["body"].encode() for r in recorded] == bodies
     assert all(r["complete"] and r["usage"]["prompt_tokens"] for r in recorded)
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_responses_api_passes_through_and_records_usage(running, client, tmp_path, stream):
+    provider = MockProvider(SCRIPT)
+    recording = tmp_path / "run.jsonl"
+    bodies = [dump(as_responses(b) | {"stream": stream}).encode() for b in clean_session()]
+    with running(provider.app) as upstream, running(create_app(upstream, recording)) as gateway:
+        replies = [client.post(f"{gateway}/v1/responses", content=b) for b in bodies]
+
+    assert provider.received == bodies
+    assert [r.content for r in replies] == provider.sent
+    recorded = [read_usage(r["usage"]) for r in lines(recording)]
+    assert recorded[0].cached == 0 and recorded[0].output > 0
+    # A shorter prompt than the 1,024-token minimum is never cached, so only totals are certain here.
+    totals = [sum(block.tokens for block in split(b.decode())) for b in bodies]
+    assert [u.cached + u.written + u.uncached for u in recorded] == totals
 
 
 def test_credentials_reach_the_upstream_but_not_the_recording(running, client, tmp_path):

@@ -26,6 +26,7 @@ from mock_provider import MockProvider  # noqa: E402
 from prefix_gateway.proxy import create_app  # noqa: E402
 
 WORK = ROOT / ".g1" / "work"
+CODEX = ROOT / ".g1" / "codex" / "package" / "vendor" / "x86_64-pc-windows-msvc" / "bin" / "codex.exe"
 MINI = ROOT / ".g1" / "mini" / "Scripts" / "python.exe"
 SUMMARY = "Summary: read the helper, found %y, replaced it with %Y, tests pass. Next: check callers. " * 6
 
@@ -51,10 +52,12 @@ class ScriptedModel(MockProvider):
 
     def choose(self, body: dict) -> str | dict:
         # Titles have no tools. Compaction requests may keep them, to stay on the cached prefix.
-        last = str(body["messages"][-1]["content"])
+        last = str((body.get("messages") or body["input"])[-1].get("content"))
         if "You MUST summarize the conversation" in last:
             return "\n\n".join(f"{line}\n{SUMMARY}" for line in last.splitlines() if line.startswith("## "))
-        if not body.get("tools") or body.get("tool_choice") == "none":
+        if "CONTEXT CHECKPOINT COMPACTION" in last:
+            return SUMMARY
+        if "messages" in body and (not body.get("tools") or body.get("tool_choice") == "none"):
             return SUMMARY
         with self.lock:
             if not self.calls_left:
@@ -62,6 +65,10 @@ class ScriptedModel(MockProvider):
             self.calls_left -= 1
             self.step += 1
             step = self.step
+        command = f"python emit.py {step} {SIZES[step % len(SIZES)]}"
+        if "input" in body:  # Codex runs JavaScript that calls its shell tool
+            script = f"const r = await tools.exec_command({{cmd: {json.dumps(command)}}}); text(r.output);"
+            return {"tool": "exec", "args": script}
         tools = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in body["tools"]}
         if "read" in tools and step % 5 == 0:
             key = "filePath" if "filePath" in tools["read"] else "path"
@@ -70,10 +77,16 @@ class ScriptedModel(MockProvider):
             todo = {"content": f"Check module {step}", "status": "in_progress", "priority": "high"}
             return {"tool": "todowrite", "args": {"todos": [todo]}}
         shell = "shell" if "shell" in tools else "bash"
-        args = {"command": f"python emit.py {step} {SIZES[step % len(SIZES)]}"}
+        args = {"command": command}
         if "description" in tools[shell]:
             args["description"] = f"Inspect module {step}"
         return {"tool": shell, "args": args}
+
+
+def _toml(value) -> str:
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{json.dumps(k)} = {_toml(v)}" for k, v in value.items()) + "}"
+    return json.dumps(value)  # the same syntax for strings, numbers, booleans and lists
 
 
 @contextmanager
@@ -95,7 +108,7 @@ def isolated_env(folder: Path) -> dict[str, str]:
     keep = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR", "NUMBER_OF_PROCESSORS")
     env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     for name in ("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "MSWEA_GLOBAL_CONFIG_DIR",
-                 "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):  # fmt: skip
+                 "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME"):  # fmt: skip
         path = folder / "home" / name.lower()
         path.mkdir(parents=True)
         env[name] = str(path)
@@ -135,6 +148,30 @@ class Harness:
         driver = Path(__file__).with_name("mini_driver.py")
         print(self.name, self.run([MINI, driver, f"{self.url}/v1", self.name, context, self.workspace], calls).splitlines()[-1])
 
+    def ask(self, calls: int, context: int = 128_000) -> None:
+        (self.codex if self.name.startswith("codex") else self.opencode)(calls, context=context)
+
+    def codex(self, calls: int, *, context: int = 128_000, **extra) -> None:
+        """One user prompt. After the first, prompts resume the same session in a new process."""
+        settings = {
+            "model": "gpt-6.1-terra",
+            "model_context_window": context,
+            "model_provider": "gateway",
+            "model_providers.gateway.name": "gateway",
+            "model_providers.gateway.base_url": f"{self.url}/v1",
+            "model_providers.gateway.http_headers": {"x-gateway-session": self.name},
+            "analytics.enabled": False,
+            "check_for_update_on_startup": False,
+            # Codex finds the real home folder on Windows: keep the user's skills and shell profile out.
+            "skills.include_instructions": False,
+            "allow_login_shell": False,
+        } | extra
+        first = not self.model.received
+        (Path(self.env["CODEX_HOME"]) / "config.toml").write_text("".join(f"{k} = {_toml(v)}\n" for k, v in settings.items()))
+        flags = ["--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"]
+        prompt = "The date helper prints two-digit years. Fix it." if first else "Now check the other callers too."
+        self.run([CODEX, "exec", *([] if first else ["resume", "--last"]), *flags, prompt], calls)
+
     def opencode(self, calls: int, *, agent: str = "build", context: int = 128_000, **extra) -> None:
         """One user prompt. After the first, prompts continue the same session in a new process."""
         config = {
@@ -169,17 +206,18 @@ def mini_compaction(h: Harness) -> None:
 
 
 def long(h: Harness) -> None:
-    h.opencode(calls=40)
+    h.ask(calls=40)
 
 
 def compaction(h: Harness) -> None:
-    # Small windows, so that 40 calls are enough. The two versions reserve different amounts.
-    h.opencode(calls=40, context=28_000 if h.name.startswith("opencode1") else 20_000)
+    # Small windows, so that 40 calls are enough. The harnesses reserve different amounts.
+    windows = {"opencode1": 28_000, "opencode2": 20_000, "codex": 24_000}
+    h.ask(calls=40, context=windows[h.name.split("_")[0]])
 
 
 def resume(h: Harness) -> None:
     for _ in range(4):
-        h.opencode(calls=6)
+        h.ask(calls=6)
 
 
 def plan_then_build(h: Harness) -> None:
@@ -190,16 +228,23 @@ def plan_then_build(h: Harness) -> None:
 
 
 def tool_added(h: Harness) -> None:
-    server = {"type": "local", "command": [sys.executable, str(Path(__file__).with_name("mcp_server.py"))]}
+    script = str(Path(__file__).with_name("mcp_server.py"))
+    if h.name.startswith("codex"):
+        h.codex(calls=6)
+        for _ in range(2):
+            h.codex(calls=6, **{"mcp_servers.extra": {"command": sys.executable, "args": [script]}})
+        return
+    server = {"type": "local", "command": [sys.executable, script]}
     h.opencode(calls=6)
     h.opencode(calls=6, mcp={"extra": server})
     h.opencode(calls=6, mcp={"extra": server})
 
 
 SCENARIOS = {f.__name__: f for f in (mini_long, mini_compaction)} | {
-    f"{version}_{f.__name__}": f
-    for version in ("opencode1", "opencode2")
+    f"{harness}_{f.__name__}": f
+    for harness in ("opencode1", "opencode2", "codex")
     for f in (long, compaction, resume, plan_then_build, tool_added)
+    if (harness, f) != ("codex", plan_then_build)  # `codex exec` has no plan mode
 }
 
 
@@ -221,5 +266,5 @@ def run(name: str) -> None:
 
 
 if __name__ == "__main__":
-    with ThreadPoolExecutor(6) as pool:
+    with ThreadPoolExecutor(8) as pool:
         list(pool.map(run, sys.argv[1:] or SCENARIOS))

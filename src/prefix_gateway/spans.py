@@ -1,12 +1,13 @@
-"""Slice a Chat Completions body into blocks of its original JSON text."""
+"""Slice a Chat Completions or Responses body into blocks of its original JSON text."""
 
 import json
 import re
 from collections.abc import Iterator
 from typing import NamedTuple
 
-# Settings that OpenAI documents as part of the cached prefix, under their Chat Completions names.
+# Settings that OpenAI documents as part of the cached prefix, under their names in each API.
 SETTINGS = ("model", "parallel_tool_calls", "response_format", "reasoning_effort", "verbosity")
+RESPONSES_SETTINGS = ("model", "parallel_tool_calls", "text", "reasoning.effort")
 
 _decode = json.JSONDecoder().raw_decode
 _space = re.compile(r"[ \t\n\r]*").match
@@ -45,9 +46,28 @@ def children(raw: str) -> Iterator[tuple[str | int, str]]:
 def split(body: str) -> list[Block]:
     """Blocks in prefix order: settings, then tools, then messages. `body` must be valid JSON."""
     top = dict(children(body))
-    blocks = [Block(name, top.get(name, "null"), 0) for name in SETTINGS]
-    for name in ("tools", "messages"):
+    settings, names = SETTINGS, ("tools", "messages")
+    if "input" in top:
+        for name in ("previous_response_id", "conversation"):
+            if top.get(name, "null") != "null":
+                raise ValueError(f"the request uses {name}: its history is on the server, so it cannot be compared")
+        settings, names = RESPONSES_SETTINGS, ("tools", "instructions", "input")
+        if top.get("reasoning", "null") != "null":
+            top["reasoning.effort"] = dict(children(top["reasoning"])).get("effort", "null")
+        if _instructions_come_last(top.get("model", "")):
+            # shortcut: their tokens are not counted, add them once absolute counts matter
+            top.pop("instructions", None)
+    blocks = [Block(name, top.get(name, "null"), 0) for name in settings]
+    for name in names:
         raw = top.get(name, "null")
         if raw.startswith("["):
             blocks += [Block(f"{name}[{i}]", item, estimate_tokens(item)) for i, item in children(raw)]
+        elif raw != "null":
+            blocks.append(Block(name, raw, estimate_tokens(raw)))
     return blocks
+
+
+def _instructions_come_last(model: str) -> bool:
+    """From GPT-6.2 on, OpenAI puts `instructions` after `input`, outside the cached prefix."""
+    version = re.match(r'"gpt-(\d+)(?:\.(\d+))?', model)
+    return bool(version) and (int(version[1]), int(version[2] or 0)) >= (6, 2)

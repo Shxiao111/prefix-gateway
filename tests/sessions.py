@@ -46,6 +46,23 @@ def clean_session() -> list[dict]:
     return bodies
 
 
+def as_responses(body: dict) -> dict:
+    """The same request in the Responses API."""
+    system, *messages = body["messages"]
+    items = []
+    for m in messages:
+        if m["role"] == "tool":
+            items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": m["content"]})
+        elif m["role"] == "assistant":
+            call = m["tool_calls"][0]
+            items.append({"type": "function_call", "call_id": call["id"]} | call["function"])
+        else:
+            items.append(m)
+    tools = [{"type": "function"} | t["function"] for t in body["tools"]]
+    settings = {"reasoning": {"effort": "low", "summary": "auto"}, "text": {"verbosity": "low"}}
+    return {"model": "gpt-6.1-terra", "instructions": system["content"], "input": items, "tools": tools} | settings
+
+
 def dump(body: dict) -> str:
     return json.dumps(body, ensure_ascii=False)
 

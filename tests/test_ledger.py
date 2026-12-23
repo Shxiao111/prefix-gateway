@@ -5,9 +5,9 @@ import json
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from prefix_gateway.ledger import BYTES_ONLY, MEANING_CHANGED, Request, compare, divergence, group
+from prefix_gateway.ledger import SAME_MEANING, MEANING_CHANGED, Request, compare, divergence, group
 from prefix_gateway.spans import children, split
-from sessions import clean_session, dump
+from sessions import as_responses, clean_session, dump
 
 
 def shuffled(value: dict) -> dict:
@@ -72,8 +72,8 @@ DEFECTS = {
         MEANING_CHANGED, "tools[0].function.parameters.required[0]"),
     "schema keys serialized in another order": (
         set_in("tools", 2, "function", "parameters", "properties", shuffled),
-        BYTES_ONLY, "tools[2].function.parameters.properties"),
-    "unicode escaped differently": (escape_unicode, BYTES_ONLY, "messages[1].content"),
+        SAME_MEANING, "tools[2].function.parameters.properties"),
+    "unicode escaped differently": (escape_unicode, SAME_MEANING, "messages[1].content"),
     "old tool result trimmed": (
         set_in("messages", 3, "content", lambda c: c[:40] + "..."), MEANING_CHANGED, "messages[3].content"),
     "old tool result deleted": (
@@ -123,6 +123,64 @@ def test_seeded_defect_is_located(name, session_header):
     assert findings[0].lost_tokens > 0
 
 
+RESPONSES_DEFECTS = {
+    "timestamp in instructions": (
+        edit(lambda b: b.update(instructions=b["instructions"] + "10:01")), "instructions"),
+    "tool description changed": (
+        set_in("tools", 2, "description", "Replace a file (v2)."), "tools[2].description"),
+    "old tool output trimmed": (
+        set_in("input", 2, "output", lambda c: c[:40] + "..."), "input[2].output"),
+    "old tool call deleted": (
+        edit(lambda b: b["input"].pop(1)), "input[1].type"),
+    "effort changed": (
+        set_in("reasoning", "effort", "high"), "reasoning.effort"),
+    "verbosity changed": (
+        set_in("text", "verbosity", "high"), "text.verbosity"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("session_header", ["", "s1"])
+@pytest.mark.parametrize("name", RESPONSES_DEFECTS)
+def test_seeded_defect_is_located_in_the_responses_api(name, session_header):
+    defect, path = RESPONSES_DEFECTS[name]
+    bodies = [as_responses(b) for b in clean_session()[:4]]
+    [clean] = group([Request(dump(b), session_header) for b in bodies])
+    assert [divergence(clean[:i], clean[i]) for i in range(1, 4)] == [[], [], []]
+
+    [thread] = group([Request(t, session_header) for t in [*map(dump, bodies[:3]), defect(bodies[3])]])
+    [finding] = divergence(thread[:3], thread[3])
+    assert (finding.verdict, finding.path) == (MEANING_CHANGED, path)
+
+
+def test_a_new_item_id_is_uncertain_and_does_not_hide_a_real_change():
+    body = as_responses(clean_session()[2])
+    first = body | {"input": [{"id": f"fc_{i}"} | item for i, item in enumerate(body["input"])]}
+    second = json.loads(dump(first))
+    second["input"][1]["id"] = "fc_new"
+    [finding] = compare(split(dump(first)), split(dump(second)))
+    assert (finding.verdict, finding.path) == (SAME_MEANING, "input[1].id")
+    second["input"][2]["output"] = "trimmed"
+    findings = compare(split(dump(first)), split(dump(second)))
+    assert [f.path for f in findings] == ["input[1].id", "input[2].output"]
+
+
+def test_responses_settings_outside_the_prefix_may_change():
+    first, second = (as_responses(b) for b in clean_session()[:2])
+    second["reasoning"]["summary"] = "detailed"
+    assert compare(split(dump(first)), split(dump(second))) == []
+    # From GPT-6.2 on, `instructions` follow `input` and are never cached.
+    for model, findings in [("gpt-6.1-terra", 1), ("gpt-6.2-sol", 0), ("gpt-7", 0), ("other", 1)]:
+        a, b = first | {"model": model}, second | {"model": model, "instructions": "Be brief."}
+        assert len(compare(split(dump(a)), split(dump(b)))) == findings, model
+
+
+def test_history_kept_on_the_server_is_refused():
+    body = as_responses(clean_session()[1])
+    assert split(dump(body | {"previous_response_id": None}))
+    with pytest.raises(ValueError, match="previous_response_id"):
+        split(dump(body | {"previous_response_id": "resp_1"}))
+
+
 def test_lost_tokens_are_counted_from_the_divergence():
     previous, current = clean_session()[2:4]
     current["messages"][3]["content"] = "[cleared]"
@@ -132,13 +190,13 @@ def test_lost_tokens_are_counted_from_the_divergence():
     assert compare(old, new)[0].lost_tokens == expected
 
 
-def test_bytes_only_change_does_not_hide_a_later_real_one():
+def test_same_meaning_change_does_not_hide_a_later_real_one():
     previous, current = clean_session()[2:4]
     current["tools"][0] = shuffled(current["tools"][0])
     current["messages"][3]["content"] = "[cleared]"
     found = compare(split(dump(previous)), split(dump(current)))
     assert [(f.verdict, f.path) for f in found] == [
-        (BYTES_ONLY, "tools[0]"),
+        (SAME_MEANING, "tools[0]"),
         (MEANING_CHANGED, "messages[3].content"),
     ]
 
@@ -216,7 +274,7 @@ def test_key_order_and_escaping_are_not_a_change_of_meaning(history, rng, ascii_
     before = json.dumps({"messages": history})
     after = json.dumps({"messages": reorder(history, rng)}, ensure_ascii=ascii_only)
     verdicts = [f.verdict for f in compare(split(before), split(after))]
-    assert verdicts == ([] if split(before) == split(after) else [BYTES_ONLY])
+    assert verdicts == ([] if split(before) == split(after) else [SAME_MEANING])
 
 
 @given(messages.filter(bool), st.data())
