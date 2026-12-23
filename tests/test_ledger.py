@@ -5,7 +5,7 @@ import json
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from prefix_gateway.ledger import BYTES_ONLY, MEANING_CHANGED, Request, compare, group
+from prefix_gateway.ledger import BYTES_ONLY, MEANING_CHANGED, Request, compare, divergence, group
 from prefix_gateway.spans import children, split
 from sessions import clean_session, dump
 
@@ -147,6 +147,20 @@ def test_retry_and_rewind_cost_nothing():
     first, second = (split(dump(b)) for b in clean_session()[1:3])
     assert compare(second, second) == []
     assert compare(second, first) == []
+
+
+def test_side_request_does_not_hide_or_fake_a_rewrite():
+    *history, last = clean_session()
+    summary = history[-1] | {"messages": [*history[-1]["messages"][:-1], {"role": "user", "content": "Summarize."}]}
+    earlier = [Request(dump(b)) for b in [*history, summary]]
+    assert compare(earlier[-1].blocks, split(dump(last)))
+    assert divergence(earlier, Request(dump(last))) == []
+
+    # The rewritten request still extends the first ones, which end before the change.
+    rewritten = json.loads(dump(last))
+    rewritten["messages"][-3]["content"] = "rewritten"
+    [finding] = divergence(earlier, Request(dump(rewritten)))
+    assert finding.path.startswith(f"messages[{len(last['messages']) - 3}]")
 
 
 def test_interleaved_conversations_raise_no_alarm():

@@ -9,7 +9,7 @@ from pathlib import Path
 import uvicorn
 
 from .cost import MODELS, lost_usd, read_usage
-from .ledger import BYTES_ONLY, Request, compare, group
+from .ledger import BYTES_ONLY, Request, divergence, group
 from .proxy import create_app
 
 
@@ -37,7 +37,7 @@ def check(path: Path) -> bool:
                 prompt += usage.cached + usage.written + usage.uncached
             if turn == 1:
                 continue
-            findings = compare(thread[turn - 2].blocks, request.blocks)
+            findings = divergence(thread[: turn - 1], request)
             if not findings and usage and not usage.cached:
                 unexplained += 1
             model = MODELS.get(request.model)

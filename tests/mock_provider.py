@@ -34,6 +34,10 @@ class MockProvider:
         self.sent: list[bytes] = []
         self.app = Starlette(routes=[Route("/v1/chat/completions", self.complete, methods=["POST"])])
 
+    def choose(self, body: dict) -> str | dict:
+        turn = sum(m["role"] == "assistant" for m in body["messages"])
+        return self.script[turn] if turn < len(self.script) else "done"
+
     def usage(self, body: str, output: int) -> dict:
         name = json.loads(body)["model"]
         model = MODELS[name]
@@ -64,8 +68,8 @@ class MockProvider:
         self.received.append(raw)
         self.headers.append(dict(request.headers))
         body = json.loads(raw)
-        turn = sum(m["role"] == "assistant" for m in body["messages"])
-        reply = self.script[turn] if turn < len(self.script) else "done"
+        turn = len(self.received)
+        reply = self.choose(body)
         if isinstance(reply, str):
             message = {"role": "assistant", "content": reply}
             finish = "stop"

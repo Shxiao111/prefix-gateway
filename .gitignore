@@ -4,3 +4,5 @@ __pycache__/
 .hypothesis/
 # Recordings hold full prompts and source code.
 recordings/
+# Harness installs, workspaces and raw recordings of the G1 experiment.
+.g1/

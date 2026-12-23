@@ -60,6 +60,23 @@ def compare(previous: list[Block], current: list[Block]) -> list[Finding]:
     return findings
 
 
+def divergence(earlier: list[Request], current: Request) -> list[Finding]:
+    """Compare `current` with the earlier request of its conversation that shares the longest prefix.
+
+    Not always the latest one: a side request, such as a background summary, leaves the prefix it
+    branched from cached, so the conversation can continue from there.
+    """
+    findings = compare(earlier[-1].blocks, current.blocks)
+    if findings:
+        closest = max(reversed(earlier), key=lambda r: _shared(r.blocks, current.blocks))  # latest on a tie
+        findings = compare(closest.blocks, current.blocks)
+    return findings
+
+
+def _shared(a: list[Block], b: list[Block]) -> int:
+    return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+
+
 def _step(path: str, key: str | int) -> str:
     return f"{path}[{key}]" if isinstance(key, int) else f"{path}.{key}"
 
