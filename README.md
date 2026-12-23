@@ -9,6 +9,8 @@
 - [mini-swe-agent、OpenCode 和 Codex CLI 会不会改写前缀](experiments/g1/README.md)
 - [LiteLLM 和 Bifrost 会不会改动前缀](experiments/gateways/README.md)
 
+哪些改动真的会让供应商的缓存失效，还没有测过，见下面的“探测真实供应商”。
+
 ## 在 GitHub Actions 中使用
 
 把 agent 的 base URL 指向代理，跑一遍已有的测试，再检查录制文件。上游可以是测试用的 mock 服务，不需要真实模型。
@@ -46,6 +48,17 @@
 uv run prefix-gateway serve --upstream https://api.deepseek.com
 uv run prefix-gateway check recordings/*.jsonl
 ```
+
+## 探测真实供应商
+
+`experiments/r1/probe.py` 逐项测试键序、Unicode 转义、条目 `id`、请求设置等改动会不会造成 miss。**它目前只用本地 mock 验证过，还没有对真实供应商跑过，所以没有结论可以引用。**
+
+```sh
+uv run python experiments/r1/probe.py deepseek          # 只打印计划和预计费用，不发请求
+uv run python experiments/r1/probe.py deepseek --run    # 真正发送，会产生费用
+```
+
+供应商可选 `openai-responses`、`openai-chat` 和 `deepseek`。API key 只从环境变量 `OPENAI_API_KEY` 或 `DEEPSEEK_API_KEY` 读取。总用量达到 `--token-limit`（默认 50 万）就停止。结果写到 `recordings/r1/`，JSON 和 Markdown 各一份。其他参数见 `--help`。
 
 ## 使用前须知
 
