@@ -1,0 +1,27 @@
+[project]
+name = "prefix-gateway"
+version = "0.1.0"
+description = "Local pass-through gateway that records LLM requests and proves the prompt prefix did not change"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.29.0",
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
+]
+
+[project.scripts]
+prefix-gateway = "prefix_gateway.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.18,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.177.3",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
